@@ -1258,6 +1258,7 @@ body{min-width:1100px;}
 <!-- ========================================================= -->
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 
 <script>
 
@@ -2860,6 +2861,8 @@ const app = {
                         : 'all')
                     : window.doctorStatsSelectedMonth;
 
+            window.doctorStatsEffectiveMonth = selectedMonth;
+
             const monthTransfers =
                 selectedMonth === 'all'
                     ? app.state.transfers
@@ -3111,6 +3114,10 @@ const app = {
                                         إجمالي القيمة المادية
                                     </th>
 
+                                    <th class="p-4">
+                                        تصدير Excel
+                                    </th>
+
                                 </tr>
 
                             </thead>
@@ -3179,6 +3186,17 @@ const app = {
 
                                                     <td class="p-4 font-black text-slate-800">
                                                         ${s.value.toLocaleString()} ج.م
+                                                    </td>
+                                                    <td class="p-4">
+                                                        <button
+                                                            type="button"
+                                                            data-doctor="${escapeHtml(s.name)}"
+                                                            onclick="app.exportDoctorExcel(this.dataset.doctor)"
+                                                            class="inline-flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3 py-2 rounded-lg transition whitespace-nowrap"
+                                                        >
+                                                            <i class="fa fa-file-excel"></i>
+                                                            تصدير Excel
+                                                        </button>
                                                     </td>
 
                                                 </tr>
@@ -3820,6 +3838,99 @@ const app = {
 
         `;
 
+    },
+
+
+    /* ===================================================== */
+    /* EXPORT DOCTOR TRANSFERS TO EXCEL */
+    /* ===================================================== */
+
+    exportDoctorExcel: (doctorName) => {
+
+        if (typeof XLSX === 'undefined') {
+            app.showToast('تعذر تحميل مكتبة Excel، تأكد من الاتصال بالإنترنت ثم حاول مرة أخرى', 'error');
+            return;
+        }
+
+        const monthKey = window.doctorStatsEffectiveMonth || 'all';
+
+        const monthNames = [
+            'يناير','فبراير','مارس','أبريل','مايو','يونيو',
+            'يوليو','أغسطس','سبتمبر','أكتوبر','نوفمبر','ديسمبر'
+        ];
+
+        const periodLabel = monthKey === 'all'
+            ? 'كل الشهور'
+            : `${monthNames[Number(monthKey.split('-')[1]) - 1]} ${monthKey.split('-')[0]}`;
+
+        const rows = app.state.transfers.filter(t => {
+            if (t.doctor !== doctorName) return false;
+            if (monthKey === 'all') return true;
+            if (!t.date) return false;
+            const d = new Date(t.date);
+            if (Number.isNaN(d.getTime())) return false;
+            const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+            return key === monthKey;
+        });
+
+        if (!rows.length) {
+            app.showToast('لا توجد تحويلات لهذا الطبيب في الفترة المحددة', 'error');
+            return;
+        }
+
+        const data = rows.map((t, i) => ({
+            'م': i + 1,
+            'اسم الدواء': t.medName || '',
+            'كود الدواء': t.medCode || '',
+            'الكمية': Number(t.quantity || 1),
+            'الطبيب': t.doctor || '',
+            'القيمة (ج.م)': Number(t.value || 0),
+            'من فرع': t.fromBranch || '',
+            'إلى فرع': t.toBranch || '',
+            'رقم العميل': t.clientPhone || '',
+            'تاريخ التحويل': t.date || '',
+            'الحالة': t.status || '',
+            'تاريخ الاستلام': t.receiveDate || '',
+            'سبب الإلغاء': t.cancelReason || ''
+        }));
+
+        const ws = XLSX.utils.json_to_sheet(data);
+
+        ws['!cols'] = [
+            { wch: 5 }, { wch: 28 }, { wch: 14 }, { wch: 9 }, { wch: 20 },
+            { wch: 14 }, { wch: 18 }, { wch: 18 }, { wch: 16 }, { wch: 14 },
+            { wch: 22 }, { wch: 14 }, { wch: 26 }
+        ];
+
+        /* ملخص (القيمة لا تشمل التحويلات الملغاة، زي شاشة تقييم الأطباء) */
+        const delivered = rows.filter(t => t.status === 'تم الاستلام').length;
+        const cancelled = rows.filter(t => t.status === 'تم الالغاء').length;
+        const totalQty = rows.reduce((sum, t) => sum + Number(t.quantity || 1), 0);
+        const totalVal = rows.reduce(
+            (sum, t) => sum + (t.status !== 'تم الالغاء' ? Number(t.value || 0) : 0), 0
+        );
+
+        const summary = [
+            ['الطبيب', doctorName],
+            ['الفترة', periodLabel],
+            ['إجمالي التحويلات', rows.length],
+            ['إجمالي الكميات', totalQty],
+            ['تم التسليم', delivered],
+            ['تم الإلغاء', cancelled],
+            ['إجمالي القيمة (بدون الملغاة) ج.م', totalVal]
+        ];
+        const wsSummary = XLSX.utils.aoa_to_sheet(summary);
+        wsSummary['!cols'] = [{ wch: 32 }, { wch: 26 }];
+
+        const wb = XLSX.utils.book_new();
+        wb.Workbook = { Views: [{ RTL: true }] };
+        XLSX.utils.book_append_sheet(wb, ws, 'التحويلات');
+        XLSX.utils.book_append_sheet(wb, wsSummary, 'ملخص');
+
+        const safe = str => String(str).replace(/[\\/:*?"<>|]/g, '').trim().replace(/\s+/g, '_');
+        XLSX.writeFile(wb, `تحويلات_${safe(doctorName)}_${safe(periodLabel)}.xlsx`);
+
+        app.showToast('تم تصدير ملف Excel بنجاح', 'success');
     },
 
 
